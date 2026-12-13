@@ -1,5 +1,9 @@
-import React, { useCallback, useEffect, useRef } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { soundEngine } from '../audio/pianoSynth'
+import {
+  loadYouTubeIframeApi,
+  type YTPlayerInstance,
+} from '../audio/youtubeEngine'
 import type {
   GameSettings,
   GameStats,
@@ -133,6 +137,11 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const ytHostRef = useRef<HTMLDivElement | null>(null)
+  const ytPlayerRef = useRef<YTPlayerInstance | null>(null)
+  const [ytStatus, setYtStatus] = useState<'loading' | 'ready' | 'error'>(
+    song.source === 'youtube' ? 'loading' : 'ready'
+  )
 
   const settingsRef = useRef(settings)
   const pausedRef = useRef(paused)
@@ -193,7 +202,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
     starThresholds: [number, number, number]
   } | null>(null)
 
-  const stopMp3 = useCallback(() => {
+  const stopExternalAudio = useCallback(() => {
     const st = stateRef.current
     if (st?.mp3Source) {
       try {
@@ -205,13 +214,20 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       }
       st.mp3Source = null
     }
+    if (ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.pauseVideo()
+      } catch {
+        // ignore
+      }
+    }
   }, [])
 
   const startMp3From = useCallback(
     (offsetSec: number) => {
       const st = stateRef.current
       if (!st || song.source !== 'uploaded' || !song.audioBuffer) return
-      stopMp3()
+      stopExternalAudio()
 
       const ctx = soundEngine.getContext()
       const src = ctx.createBufferSource()
@@ -232,7 +248,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       st.freqData = new Uint8Array(analyser.frequencyBinCount)
       st.audioStartCtxTime = ctx.currentTime - clampedOffset
     },
-    [song, stopMp3]
+    [song, stopExternalAudio]
   )
 
   const spawnBurst = useCallback(
@@ -290,7 +306,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       const st = stateRef.current
       if (!st || st.ended) return
       st.ended = true
-      stopMp3()
+      stopExternalAudio()
 
       const totalNotes = st.tiles.length
       const judged = st.perfect + st.great + st.good + st.miss
@@ -329,7 +345,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
 
       onGameEndRef.current(stats)
     },
-    [song.source, stopMp3]
+    [song.source, stopExternalAudio]
   )
 
   const applyMistake = useCallback(
@@ -408,6 +424,23 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
           st.laneFlash[lane] = 1
           spawnBurst(lane, '#38bdf8', 18)
           spawnPopup('GO!', '#38bdf8', lane)
+          return
+        } else if (song.source === 'youtube') {
+          st.songTime = 0
+          if (ytPlayerRef.current) {
+            try {
+              ytPlayerRef.current.setVolume(
+                Math.round(settingsRef.current.masterVolume * 100)
+              )
+              ytPlayerRef.current.seekTo(0, true)
+              ytPlayerRef.current.playVideo()
+            } catch {
+              // ignore
+            }
+          }
+          st.laneFlash[lane] = 1
+          spawnBurst(lane, '#fb7185', 18)
+          spawnPopup('GO!', '#fb7185', lane)
           return
         } else {
           // Built-in song: jump clock straight to first note and play it immediately!
@@ -540,7 +573,10 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
           Math.max(0.45, target.duration + 0.35),
           target.velocity ?? 0.85
         )
-      } else if (song.source === 'uploaded' && settingsRef.current.mp3HitSound) {
+      } else if (
+        (song.source === 'uploaded' || song.source === 'youtube') &&
+        settingsRef.current.mp3HitSound
+      ) {
         soundEngine.playMp3TapFeedback(lane, judgment === 'PERFECT')
       }
 
@@ -581,7 +617,88 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
     }
   }, [])
 
-  // Handle pause/resume for MP3 & synth timing cleanly
+  // Mount YouTube IFrame Player when playing a YouTube Music song
+  useEffect(() => {
+    if (song.source !== 'youtube' || !song.youtubeVideoId) return
+    let cancelled = false
+    setYtStatus('loading')
+
+    const mount = async () => {
+      try {
+        const YT = await loadYouTubeIframeApi()
+        if (cancelled || !ytHostRef.current) return
+
+        const host = document.createElement('div')
+        ytHostRef.current.innerHTML = ''
+        ytHostRef.current.appendChild(host)
+
+        ytPlayerRef.current = new YT.Player(host, {
+          videoId: song.youtubeVideoId!,
+          width: '100%',
+          height: '100%',
+          playerVars: {
+            rel: 0,
+            modestbranding: 1,
+            playsinline: 1,
+            controls: 1,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: (ev) => {
+              if (cancelled) return
+              ev.target.setVolume(
+                Math.round(settingsRef.current.masterVolume * 100)
+              )
+              const dur = ev.target.getDuration()
+              if (dur && dur > 5 && stateRef.current) {
+                stateRef.current.duration = dur
+              }
+              setYtStatus('ready')
+            },
+            onStateChange: (ev) => {
+              if (cancelled) return
+              if (ev.data === 0) {
+                // Video ended
+                finalizeGame(false)
+              }
+            },
+            onError: () => {
+              if (!cancelled) setYtStatus('error')
+            },
+          },
+        })
+      } catch {
+        if (!cancelled) setYtStatus('error')
+      }
+    }
+
+    void mount()
+
+    return () => {
+      cancelled = true
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy()
+        } catch {
+          // ignore
+        }
+        ytPlayerRef.current = null
+      }
+    }
+  }, [song.source, song.youtubeVideoId, finalizeGame])
+
+  // Keep YouTube player volume synced with masterVolume
+  useEffect(() => {
+    if (song.source === 'youtube' && ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.setVolume(Math.round(settings.masterVolume * 100))
+      } catch {
+        // ignore
+      }
+    }
+  }, [song.source, settings.masterVolume])
+
+  // Handle pause/resume for MP3, YouTube & synth timing cleanly
   useEffect(() => {
     const st = stateRef.current
     if (!st || !st.started || st.ended) return
@@ -589,7 +706,13 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
     if (paused) {
       st.pauseStartedAt = performance.now() / 1000
       if (song.source === 'uploaded') {
-        stopMp3()
+        stopExternalAudio()
+      } else if (song.source === 'youtube' && ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.pauseVideo()
+        } catch {
+          // ignore
+        }
       }
     } else if (st.pauseStartedAt !== null) {
       const pauseDur = performance.now() / 1000 - st.pauseStartedAt
@@ -597,14 +720,20 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       st.pauseStartedAt = null
       if (song.source === 'uploaded' && song.audioBuffer) {
         startMp3From(st.songTime)
+      } else if (song.source === 'youtube' && ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.playVideo()
+        } catch {
+          // ignore
+        }
       }
     }
-  }, [paused, song, startMp3From, stopMp3])
+  }, [paused, song, startMp3From, stopExternalAudio])
 
   // Initialize song runtime state & main 60fps requestAnimationFrame loop
   useEffect(() => {
     const sourceNotes: TileNote[] =
-      song.source === 'uploaded'
+      song.source === 'uploaded' || song.source === 'youtube'
         ? song.chart?.notes ?? []
         : song.builtinNotes ?? []
 
@@ -621,7 +750,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
         : song.duration
 
     const baseScrollSpeed =
-      song.source === 'uploaded'
+      song.source === 'uploaded' || song.source === 'youtube'
         ? song.chart?.scrollSpeed ?? 480
         : song.baseScrollSpeed ?? 460
 
@@ -801,6 +930,20 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
         if (song.source === 'uploaded' && st.mp3Source) {
           // Sample-accurate Web Audio clock!
           st.songTime = soundEngine.getContext().currentTime - st.audioStartCtxTime
+        } else if (song.source === 'youtube' && ytPlayerRef.current) {
+          // Smooth 60fps interpolation locked to YouTube player clock
+          const ytState = ytPlayerRef.current.getPlayerState?.() ?? -1
+          if (ytState === 1) {
+            const ytTime = ytPlayerRef.current.getCurrentTime?.() ?? st.songTime
+            st.songTime += dt
+            const drift = ytTime - st.songTime
+            if (Math.abs(drift) > 0.35) {
+              st.songTime = ytTime
+            } else {
+              st.songTime += drift * Math.min(1, dt * 6)
+            }
+          }
+          // If buffering (3) or unstarted (-1), hold songTime gently so tiles wait for audio!
         } else {
           st.songTime = nowPerf - st.startPerfTime
         }
@@ -1115,8 +1258,8 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       const tilePad = Math.max(2.5, laneW * 0.028)
       const tileW = laneW - tilePad * 2
 
-      // If MP3 hasn't started yet, render a dedicated glowing START tile right on the hit line
-      if (!st.started && song.source === 'uploaded') {
+      // If uploaded MP3/video or YouTube hasn't started yet, render a dedicated glowing START tile right on the hit line
+      if (!st.started && (song.source === 'uploaded' || song.source === 'youtube')) {
         const startLane = 1
         const sx = startLane * laneW + tilePad
         const sy = hitY - tapHeight * 0.85
@@ -1399,7 +1542,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       ro.disconnect()
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
-      stopMp3()
+      stopExternalAudio()
     }
   }, [
     applyMistake,
@@ -1409,7 +1552,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
     song,
     spawnBurst,
     spawnPopup,
-    stopMp3,
+    stopExternalAudio,
     updateStars,
   ])
 
@@ -1465,6 +1608,25 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
         onPointerCancel={onPointerUpOrCancel}
         className="block h-full w-full game-touch-area no-select cursor-pointer"
       />
+
+      {/* Sleek mini floating YouTube Player (keeps playback synced & compliant with YouTube embed rules) */}
+      {song.source === 'youtube' && (
+        <div className="fixed bottom-3 right-3 z-30 w-[148px] sm:w-[192px] overflow-hidden rounded-2xl border border-white/20 bg-slate-950/90 shadow-2xl">
+          <div className="aspect-video w-full relative">
+            <div ref={ytHostRef} className="h-full w-full" />
+            {ytStatus === 'loading' && (
+              <div className="absolute inset-0 flex items-center justify-center bg-slate-950/85 text-[11px] font-semibold text-slate-300">
+                Loading YT...
+              </div>
+            )}
+            {ytStatus === 'error' && (
+              <div className="absolute inset-0 flex items-center justify-center bg-rose-950/90 p-2 text-center text-[10px] font-semibold text-rose-200">
+                Embed blocked by owner
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -2,17 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { DEFAULT_SONGS } from './audio/defaultSongs'
 import { generateChartFromAnalysis } from './audio/mp3Analyzer'
 import { soundEngine } from './audio/pianoSynth'
+import { generateYouTubeChart } from './audio/youtubeEngine'
 import { GameHUD } from './components/GameHUD'
 import { ResultsModal } from './components/ResultsModal'
 import { SettingsModal } from './components/SettingsModal'
 import { SongLibrary } from './components/SongLibrary'
 import { UploadAnalyzerModal } from './components/UploadAnalyzerModal'
+import { YouTubeStudioModal } from './components/YouTubeStudioModal'
 import {
   MagicTilesCanvas,
   type LiveHudState,
 } from './game/MagicTilesCanvas'
 import type {
   ChartDifficultyChoice,
+  Difficulty,
   GameMode,
   GameSettings,
   GameStats,
@@ -24,10 +27,13 @@ import {
   loadRecords,
   loadSettings,
   loadUploadedSongsFromDb,
+  loadYouTubeSongs,
   saveSettings,
   saveSongResult,
   saveUploadedSongToDb,
+  saveYouTubeSongs,
   updateUploadedSongDifficultyInDb,
+  type StoredYouTubeSong,
 } from './utils/storage'
 import { THEMES } from './utils/themes'
 
@@ -65,6 +71,10 @@ export function App() {
 
   const [pendingUploadFile, setPendingUploadFile] = useState<File | null>(null)
   const [editingSong, setEditingSong] = useState<SongItem | null>(null)
+  const [pendingYouTubeUrl, setPendingYouTubeUrl] = useState<string | null>(null)
+  const [editingYouTubeSong, setEditingYouTubeSong] = useState<SongItem | null>(
+    null
+  )
   const [showSettings, setShowSettings] = useState(false)
   const [isDecodingSaved, setIsDecodingSaved] = useState(false)
 
@@ -74,43 +84,73 @@ export function App() {
     saveSettings(settings)
   }, [settings])
 
-  // Load persisted BYO songs from IndexedDB on startup
+  // Load persisted BYO audio songs (IndexedDB) + YouTube songs (localStorage) on startup
   useEffect(() => {
     let cancelled = false
     const hydrate = async () => {
-      const stored = await loadUploadedSongsFromDb()
-      if (cancelled || stored.length === 0) return
+      const storedFiles = await loadUploadedSongsFromDb()
+      const storedYt = loadYouTubeSongs()
+      if (cancelled) return
 
-      const hydrated: SongItem[] = stored
-        .sort((a, b) => b.uploadedAt - a.uploadedAt)
-        .map((entry) => {
-          rawBuffersRef.current.set(entry.id, entry.audioData)
-          const chart = generateChartFromAnalysis(
-            entry.analysis,
-            entry.selectedDifficulty
-          )
-          return {
-            id: entry.id,
-            title: entry.title,
-            artist: entry.artist,
-            genre: `Auto ${entry.analysis.difficultyLabel}`,
-            source: 'uploaded',
-            bpm: entry.analysis.bpm,
-            duration: entry.analysis.duration,
-            difficulty: chart.difficulty,
-            accentColor: '#38bdf8',
-            gradient: 'from-cyan-500 via-violet-600 to-fuchsia-700',
-            description: `Beat-synced chart (${chart.stats.totalNotes} tiles) dynamically generated from your audio.`,
-            analysis: entry.analysis,
-            selectedDifficulty: entry.selectedDifficulty,
-            chart,
-            fileName: entry.fileName,
-            fileSize: entry.fileSize,
-            uploadedAt: entry.uploadedAt,
-          }
-        })
+      const hydratedFiles: SongItem[] = storedFiles.map((entry) => {
+        rawBuffersRef.current.set(entry.id, entry.audioData)
+        const chart = generateChartFromAnalysis(
+          entry.analysis,
+          entry.selectedDifficulty
+        )
+        return {
+          id: entry.id,
+          title: entry.title,
+          artist: entry.artist,
+          genre: `Auto ${entry.analysis.difficultyLabel}`,
+          source: 'uploaded',
+          bpm: entry.analysis.bpm,
+          duration: entry.analysis.duration,
+          difficulty: chart.difficulty,
+          accentColor: '#38bdf8',
+          gradient: 'from-cyan-500 via-violet-600 to-fuchsia-700',
+          description: `Beat-synced chart (${chart.stats.totalNotes} tiles) dynamically generated from your audio.`,
+          analysis: entry.analysis,
+          selectedDifficulty: entry.selectedDifficulty,
+          chart,
+          fileName: entry.fileName,
+          fileSize: entry.fileSize,
+          uploadedAt: entry.uploadedAt,
+        }
+      })
 
-      setUploadedSongs(hydrated)
+      const hydratedYt: SongItem[] = storedYt.map((entry) => {
+        const chart = generateYouTubeChart(
+          entry.videoId,
+          entry.duration,
+          entry.bpm,
+          entry.beatOffset,
+          entry.difficulty
+        )
+        return {
+          id: entry.id,
+          title: entry.title,
+          artist: entry.artist,
+          genre: 'YouTube Music',
+          source: 'youtube',
+          bpm: entry.bpm,
+          duration: entry.duration,
+          difficulty: entry.difficulty,
+          accentColor: '#f43f5e',
+          gradient: 'from-rose-600 via-red-600 to-violet-700',
+          description: `YouTube Music rhythm level synced at ${entry.bpm} BPM (${chart.stats.totalNotes} tiles).`,
+          chart,
+          youtubeVideoId: entry.videoId,
+          youtubeBeatOffset: entry.beatOffset,
+          thumbnailUrl: entry.thumbnailUrl,
+          uploadedAt: entry.addedAt,
+        }
+      })
+
+      const combined = [...hydratedYt, ...hydratedFiles].sort(
+        (a, b) => (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0)
+      )
+      setUploadedSongs(combined)
     }
 
     void hydrate()
@@ -161,7 +201,8 @@ export function App() {
     ) => {
       if (rawArrayBuffer) {
         rawBuffersRef.current.set(song.id, rawArrayBuffer)
-        if (song.analysis) {
+        // Persist reasonably sized audio/video files (<= 20MB) in IndexedDB; larger phone videos stay smoothly in session memory
+        if (song.analysis && rawArrayBuffer.byteLength <= 20 * 1024 * 1024) {
           void saveUploadedSongToDb({
             id: song.id,
             title: song.title,
@@ -199,19 +240,68 @@ export function App() {
     [startSong]
   )
 
+  const persistYouTubeList = useCallback((songs: SongItem[]) => {
+    const ytOnly: StoredYouTubeSong[] = songs
+      .filter((s) => s.source === 'youtube' && s.youtubeVideoId)
+      .map((s) => ({
+        id: s.id,
+        videoId: s.youtubeVideoId!,
+        title: s.title,
+        artist: s.artist,
+        thumbnailUrl: s.thumbnailUrl ?? '',
+        duration: s.duration,
+        bpm: s.bpm,
+        beatOffset: s.youtubeBeatOffset ?? 0,
+        difficulty: s.difficulty,
+        addedAt: s.uploadedAt ?? Date.now(),
+      }))
+    saveYouTubeSongs(ytOnly)
+  }, [])
+
+  const handleSaveYouTubeSong = useCallback(
+    (song: SongItem, playImmediately: boolean) => {
+      setUploadedSongs((prev) => {
+        const exists = prev.some((s) => s.id === song.id)
+        const next = exists
+          ? prev.map((s) => (s.id === song.id ? song : s))
+          : [song, ...prev]
+        persistYouTubeList(next)
+        return next
+      })
+      setPendingYouTubeUrl(null)
+      setEditingYouTubeSong(null)
+
+      if (playImmediately) {
+        void startSong(song)
+      }
+    },
+    [persistYouTubeList, startSong]
+  )
+
   const handleEditUploadedSong = useCallback(
     async (song: SongItem) => {
+      if (song.source === 'youtube') {
+        setEditingYouTubeSong(song)
+        return
+      }
       const ready = await ensureDecodedAudio(song)
       setEditingSong(ready)
     },
     [ensureDecodedAudio]
   )
 
-  const handleDeleteUploadedSong = useCallback((songId: string) => {
-    setUploadedSongs((prev) => prev.filter((s) => s.id !== songId))
-    rawBuffersRef.current.delete(songId)
-    void deleteUploadedSongFromDb(songId)
-  }, [])
+  const handleDeleteUploadedSong = useCallback(
+    (songId: string) => {
+      setUploadedSongs((prev) => {
+        const next = prev.filter((s) => s.id !== songId)
+        persistYouTubeList(next)
+        return next
+      })
+      rawBuffersRef.current.delete(songId)
+      void deleteUploadedSongFromDb(songId)
+    },
+    [persistYouTubeList]
+  )
 
   const handleGameEnd = useCallback(
     (stats: GameStats) => {
@@ -228,8 +318,35 @@ export function App() {
 
   const handleChangeByoDifficulty = useCallback(
     (choice: ChartDifficultyChoice) => {
-      if (!activeSong || activeSong.source !== 'uploaded' || !activeSong.analysis)
+      if (!activeSong) return
+
+      if (activeSong.source === 'youtube' && activeSong.youtubeVideoId) {
+        const diff: Difficulty = choice === 'auto' ? 'normal' : choice
+        const newChart = generateYouTubeChart(
+          activeSong.youtubeVideoId,
+          activeSong.duration,
+          activeSong.bpm,
+          activeSong.youtubeBeatOffset ?? 0,
+          diff
+        )
+        const updated: SongItem = {
+          ...activeSong,
+          difficulty: diff,
+          chart: newChart,
+        }
+        setUploadedSongs((prev) => {
+          const next = prev.map((s) => (s.id === updated.id ? updated : s))
+          persistYouTubeList(next)
+          return next
+        })
+        setActiveSong(updated)
+        setResult(null)
+        setPaused(false)
+        setRunKey((k) => k + 1)
         return
+      }
+
+      if (activeSong.source !== 'uploaded' || !activeSong.analysis) return
       const newChart = generateChartFromAnalysis(activeSong.analysis, choice)
       const updated: SongItem = {
         ...activeSong,
@@ -246,7 +363,7 @@ export function App() {
       setPaused(false)
       setRunKey((k) => k + 1)
     },
-    [activeSong]
+    [activeSong, persistYouTubeList]
   )
 
   const handleQuickModeCycle = useCallback(() => {
@@ -269,6 +386,7 @@ export function App() {
           settings={settings}
           onPlaySong={(song) => void startSong(song)}
           onUploadFile={(file) => setPendingUploadFile(file)}
+          onOpenYouTubeUrl={(url) => setPendingYouTubeUrl(url)}
           onEditUploadedSong={(song) => void handleEditUploadedSong(song)}
           onDeleteUploadedSong={handleDeleteUploadedSong}
           onOpenSettings={() => setShowSettings(true)}
@@ -325,7 +443,8 @@ export function App() {
                 setRunKey((k) => k + 1)
               }}
               onChangeByoDifficulty={
-                activeSong.source === 'uploaded'
+                activeSong.source === 'uploaded' ||
+                activeSong.source === 'youtube'
                   ? handleChangeByoDifficulty
                   : undefined
               }
@@ -349,6 +468,19 @@ export function App() {
             setEditingSong(null)
           }}
           onSaveAndPlay={handleSaveUploadedSong}
+        />
+      )}
+
+      {/* YouTube / YouTube Music Studio Modal */}
+      {(pendingYouTubeUrl !== null || editingYouTubeSong) && (
+        <YouTubeStudioModal
+          initialUrl={pendingYouTubeUrl ?? ''}
+          existingSong={editingYouTubeSong}
+          onClose={() => {
+            setPendingYouTubeUrl(null)
+            setEditingYouTubeSong(null)
+          }}
+          onSaveAndPlay={handleSaveYouTubeSong}
         />
       )}
 

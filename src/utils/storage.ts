@@ -1,6 +1,7 @@
 import type {
   AudioAnalysisSummary,
   ChartDifficultyChoice,
+  Difficulty,
   GameSettings,
   GameStats,
   SongBestRecord,
@@ -8,6 +9,38 @@ import type {
 
 const SETTINGS_KEY = 'magic_tiles_settings_v1'
 const RECORDS_KEY = 'magic_tiles_records_v1'
+const YOUTUBE_SONGS_KEY = 'magic_tiles_youtube_v1'
+
+export interface StoredYouTubeSong {
+  id: string
+  videoId: string
+  title: string
+  artist: string
+  thumbnailUrl: string
+  duration: number
+  bpm: number
+  beatOffset: number
+  difficulty: Difficulty
+  addedAt: number
+}
+
+export function loadYouTubeSongs(): StoredYouTubeSong[] {
+  try {
+    const raw = localStorage.getItem(YOUTUBE_SONGS_KEY)
+    if (!raw) return []
+    return JSON.parse(raw) as StoredYouTubeSong[]
+  } catch {
+    return []
+  }
+}
+
+export function saveYouTubeSongs(songs: StoredYouTubeSong[]): void {
+  try {
+    localStorage.setItem(YOUTUBE_SONGS_KEY, JSON.stringify(songs))
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const DEFAULT_SETTINGS: GameSettings = {
   theme: 'aurora',

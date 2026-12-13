@@ -61,33 +61,86 @@ export interface AnalyzeProgress {
   message: string
 }
 
+const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv|3gp|avi|ogv)$/i
+
+export function isVideoFile(file: File): boolean {
+  return file.type.startsWith('video/') || VIDEO_EXT_RE.test(file.name)
+}
+
 /**
- * Decodes an uploaded audio file (MP3, WAV, OGG, M4A, FLAC) and runs
- * client-side spectral-flux onset detection, BPM estimation, pitch centroid
- * contour extraction, and adaptive difficulty classification.
+ * Decodes an uploaded audio OR video file (MP3, WAV, OGG, M4A, FLAC, MP4, MOV, WebM)
+ * by extracting its audio track in-browser and running spectral-flux onset detection,
+ * BPM estimation, pitch centroid contour extraction, and adaptive difficulty classification.
  */
 export async function analyzeAudioFile(
   file: File,
   onProgress?: (progress: AnalyzeProgress) => void
-): Promise<{ audioBuffer: AudioBuffer; analysis: AudioAnalysisSummary }> {
+): Promise<{
+  audioBuffer: AudioBuffer
+  analysis: AudioAnalysisSummary
+  mediaKind: 'audio' | 'video'
+}> {
+  const mediaKind: 'audio' | 'video' = isVideoFile(file) ? 'video' : 'audio'
+
   onProgress?.({
     stage: 'decoding',
     percent: 10,
-    message: `Decoding ${file.name}...`,
+    message:
+      mediaKind === 'video'
+        ? `Extracting audio track from video (${file.name})...`
+        : `Decoding ${file.name}...`,
   })
 
   const arrayBuffer = await file.arrayBuffer()
   const ctx = soundEngine.getContext()
-  const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0))
+
+  let audioBuffer: AudioBuffer
+  try {
+    audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0))
+  } catch (err) {
+    if (mediaKind === 'video') {
+      throw new Error(
+        'Could not extract an audio track from this video format. Try an MP4/MOV/WebM video with sound, or an MP3/M4A audio file.'
+      )
+    }
+    throw err
+  }
+
+  if (audioBuffer.numberOfChannels === 0 || audioBuffer.duration < 1.5) {
+    throw new Error(
+      mediaKind === 'video'
+        ? 'This video has no usable audio track (or is under 1.5 seconds).'
+        : 'This audio file is too short to generate a level.'
+    )
+  }
+
+  // Verify the extracted audio isn't completely silent (e.g. muted phone screen recording)
+  const ch0 = audioBuffer.getChannelData(0)
+  let peak = 0
+  const checkStep = Math.max(1, Math.floor(ch0.length / 25000))
+  for (let i = 0; i < ch0.length; i += checkStep) {
+    const abs = Math.abs(ch0[i])
+    if (abs > peak) peak = abs
+  }
+  if (peak < 0.0008) {
+    throw new Error(
+      mediaKind === 'video'
+        ? 'This video appears to be muted / silent — no music was detected in its audio track.'
+        : 'This audio file appears to be silent.'
+    )
+  }
 
   onProgress?.({
     stage: 'spectral',
     percent: 30,
-    message: 'Analyzing frequency spectrum & beats...',
+    message:
+      mediaKind === 'video'
+        ? 'Audio extracted! Analyzing video music beats & energy...'
+        : 'Analyzing frequency spectrum & beats...',
   })
 
   const analysis = await analyzeAudioBuffer(audioBuffer, onProgress)
-  return { audioBuffer, analysis }
+  return { audioBuffer, analysis, mediaKind }
 }
 
 export async function analyzeAudioBuffer(

@@ -159,33 +159,43 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
           </div>
         </div>
 
-        {/* Quick Level Adjuster for Uploaded BYO Songs */}
-        {song.source === 'uploaded' && onChangeByoDifficulty && (
-          <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-3 text-left">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
-              <SlidersHorizontal className="h-3 w-3 text-sky-400" />
-              Adjust Level Intensity &amp; Retry
+        {/* Quick Level Adjuster for Uploaded BYO & YouTube Songs */}
+        {(song.source === 'uploaded' || song.source === 'youtube') &&
+          onChangeByoDifficulty && (
+            <div className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-3 text-left">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                <SlidersHorizontal className="h-3 w-3 text-sky-400" />
+                Adjust Level Intensity &amp; Retry
+              </div>
+              <div
+                className={`grid gap-1.5 ${
+                  song.source === 'youtube' ? 'grid-cols-4' : 'grid-cols-5'
+                }`}
+              >
+                {BYO_DIFFS.filter((d) =>
+                  song.source === 'youtube' ? d.id !== 'auto' : true
+                ).map((d) => {
+                  const active =
+                    song.source === 'youtube'
+                      ? song.difficulty === d.id
+                      : (song.selectedDifficulty ?? 'auto') === d.id
+                  return (
+                    <button
+                      key={d.id}
+                      onClick={() => onChangeByoDifficulty(d.id)}
+                      className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? 'bg-sky-500 text-white shadow'
+                          : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {d.label}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {BYO_DIFFS.map((d) => {
-                const active = (song.selectedDifficulty ?? 'auto') === d.id
-                return (
-                  <button
-                    key={d.id}
-                    onClick={() => onChangeByoDifficulty(d.id)}
-                    className={`rounded-lg py-1.5 text-xs font-semibold transition ${
-                      active
-                        ? 'bg-sky-500 text-white shadow'
-                        : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    {d.label}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        )}
+          )}
 
         {/* Action Buttons */}
         <div className="mt-5 flex gap-2.5">

@@ -2,9 +2,11 @@ import React, { useRef, useState } from 'react'
 import {
   AudioWaveform,
   Crown,
+  Film,
   Heart,
   Infinity as InfinityIcon,
   Keyboard,
+  Link2,
   Music,
   Play,
   Settings,
@@ -14,6 +16,7 @@ import {
   Star,
   Trash2,
   Upload,
+  PlaySquare,
 } from 'lucide-react'
 import { getDifficultyMeta, getVoiceLabel } from '../audio/defaultSongs'
 import type {
@@ -30,6 +33,7 @@ interface SongLibraryProps {
   settings: GameSettings
   onPlaySong: (song: SongItem) => void
   onUploadFile: (file: File) => void
+  onOpenYouTubeUrl: (url: string) => void
   onEditUploadedSong: (song: SongItem) => void
   onDeleteUploadedSong: (songId: string) => void
   onOpenSettings: () => void
@@ -49,6 +53,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
   settings,
   onPlaySong,
   onUploadFile,
+  onOpenYouTubeUrl,
   onEditUploadedSong,
   onDeleteUploadedSong,
   onOpenSettings,
@@ -56,6 +61,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [isDragging, setIsDragging] = useState(false)
+  const [ytLinkInput, setYtLinkInput] = useState('')
   const [diffFilter, setDiffFilter] = useState<'all' | Difficulty>('all')
 
   const totalStars = Object.values(records).reduce(
@@ -157,8 +163,9 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
           </div>
         </header>
 
-        {/* BYO MP3 Upload Hero Dropzone */}
-        <section className="mt-7">
+        {/* BYO Music Hub: MP3 / Phone Video + YouTube Music Link */}
+        <section className="mt-7 grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Card 1: Upload MP3 or Phone Video */}
           <div
             onDragOver={(e) => {
               e.preventDefault()
@@ -171,7 +178,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
               handleFiles(e.dataTransfer.files)
             }}
             onClick={() => fileInputRef.current?.click()}
-            className={`group relative cursor-pointer overflow-hidden rounded-3xl border-2 border-dashed p-6 sm:p-7 transition-all ${
+            className={`lg:col-span-7 group relative cursor-pointer overflow-hidden rounded-3xl border-2 border-dashed p-5 sm:p-6 transition-all ${
               isDragging
                 ? 'border-sky-400 bg-sky-500/15 scale-[1.01] shadow-2xl shadow-sky-500/20'
                 : 'border-violet-400/35 bg-gradient-to-br from-violet-950/55 via-slate-900/75 to-sky-950/50 hover:border-sky-400/70 hover:shadow-xl hover:shadow-violet-500/10'
@@ -180,7 +187,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac"
+              accept="audio/*,video/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.mp4,.mov,.webm,.m4v,.3gp"
               onChange={(e) => {
                 handleFiles(e.target.files)
                 e.target.value = ''
@@ -188,49 +195,100 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
               className="hidden"
             />
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-              <div className="flex items-start gap-4">
-                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 via-violet-500 to-fuchsia-500 text-white shadow-lg shadow-sky-500/25 transition-transform group-hover:scale-105">
-                  <Upload className="h-6 w-6" />
+            <div className="flex flex-col justify-between h-full gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 via-violet-500 to-fuchsia-500 text-white shadow-lg shadow-sky-500/25 transition-transform group-hover:scale-105">
+                  <Upload className="h-5 w-5" />
                 </div>
                 <div>
                   <div className="inline-flex items-center gap-1.5 rounded-full bg-sky-400/15 border border-sky-300/30 px-2.5 py-0.5 text-[11px] font-semibold text-sky-200 mb-1.5">
                     <Sparkles className="h-3 w-3" />
-                    BYO Song • Auto-Adaptive Levels
+                    Auto-Adaptive Beats • Audio &amp; Phone Videos
                   </div>
-                  <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
-                    Drop your own MP3 song to generate a custom level
+                  <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                    Upload MP3 or Phone Video
                   </h2>
-                  <p className="mt-1 text-xs sm:text-sm text-slate-300/85 max-w-xl">
-                    Analyzes BPM, beats, pitch contour &amp; energy drops right
-                    in your browser — automatically scaling tile speed, holds,
-                    and chords to match your track.
+                  <p className="mt-1 text-xs text-slate-300/85">
+                    Pick any song or video from your phone (MP3, M4A, WAV, MP4, MOV) — extracts the music locally and auto-adjusts tile speed, holds &amp; chords.
                   </p>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  fileInputRef.current?.click()
-                }}
-                className="shrink-0 inline-flex items-center justify-center gap-2 rounded-2xl bg-white px-5 py-3 text-sm font-bold text-slate-950 shadow-lg transition hover:bg-sky-100 active:scale-95"
-              >
-                <AudioWaveform className="h-4 w-4 text-violet-600" />
-                Upload MP3 / Audio
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    fileInputRef.current?.click()
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-950 shadow-lg transition hover:bg-sky-100 active:scale-95"
+                >
+                  <AudioWaveform className="h-4 w-4 text-violet-600" />
+                  Choose Audio / Video
+                </button>
+                <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                  <Film className="h-3.5 w-3.5 text-fuchsia-400" />
+                  Extracts sound from videos automatically
+                </span>
+              </div>
             </div>
           </div>
+
+          {/* Card 2: YouTube / YouTube Music Link */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              onOpenYouTubeUrl(ytLinkInput)
+            }}
+            className="lg:col-span-5 flex flex-col justify-between rounded-3xl border border-rose-400/30 bg-gradient-to-br from-rose-950/45 via-slate-900/80 to-violet-950/45 p-5 sm:p-6"
+          >
+            <div>
+              <div className="flex items-start gap-3">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-rose-500 to-red-600 text-white shadow-lg shadow-rose-500/25">
+                  <PlaySquare className="h-6 w-6" />
+                </div>
+                <div>
+                  <div className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 border border-rose-400/30 px-2.5 py-0.5 text-[11px] font-semibold text-rose-200 mb-1">
+                    YouTube &amp; YouTube Music
+                  </div>
+                  <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                    Play from a YouTube Link
+                  </h2>
+                </div>
+              </div>
+              <p className="mt-2 text-xs text-slate-300/85">
+                Paste any YouTube Music or YouTube URL to play along with Tap-to-Sync BPM beat mapping.
+              </p>
+            </div>
+
+            <div className="mt-4 flex gap-2">
+              <div className="relative flex-1">
+                <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={ytLinkInput}
+                  onChange={(e) => setYtLinkInput(e.target.value)}
+                  placeholder="Paste YouTube Music link..."
+                  className="w-full rounded-xl border border-white/15 bg-slate-950/60 pl-9 pr-3 py-2.5 text-xs text-white placeholder-slate-500 outline-none focus:border-rose-400/70"
+                />
+              </div>
+              <button
+                type="submit"
+                className="shrink-0 rounded-xl bg-gradient-to-r from-rose-500 to-fuchsia-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-rose-500/20 transition hover:brightness-110 active:scale-95"
+              >
+                Create
+              </button>
+            </div>
+          </form>
         </section>
 
-        {/* Your Uploaded BYO Songs */}
+        {/* Your Custom Songs (Uploaded Audio / Videos + YouTube Music) */}
         {uploadedSongs.length > 0 && (
           <section className="mt-8">
             <div className="flex items-center justify-between mb-3.5">
               <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
                 <AudioWaveform className="h-5 w-5 text-sky-400" />
-                Your Uploaded Songs
+                Your Custom Songs
                 <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-xs font-mono-num text-sky-300">
                   {uploadedSongs.length}
                 </span>
@@ -241,14 +299,39 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
               {uploadedSongs.map((song) => {
                 const meta = getDifficultyMeta(song.difficulty)
                 const rec = records[song.id]
+                const isYt = song.source === 'youtube'
+                const isVid = song.mediaKind === 'video'
                 return (
                   <div
                     key={song.id}
-                    className="group relative overflow-hidden rounded-2xl border border-sky-400/25 bg-gradient-to-br from-slate-900/90 to-slate-950/90 p-4 transition hover:border-sky-400/55"
+                    className={`group relative overflow-hidden rounded-2xl border bg-gradient-to-br from-slate-900/90 to-slate-950/90 p-4 transition ${
+                      isYt
+                        ? 'border-rose-400/25 hover:border-rose-400/60'
+                        : 'border-sky-400/25 hover:border-sky-400/55'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3">
+                      {isYt && song.thumbnailUrl && (
+                        <img
+                          src={song.thumbnailUrl}
+                          alt=""
+                          className="h-14 w-20 shrink-0 rounded-xl object-cover border border-white/10"
+                        />
+                      )}
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {isYt && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 border border-rose-400/35 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-200">
+                              <PlaySquare className="h-3 w-3" />
+                              YouTube
+                            </span>
+                          )}
+                          {isVid && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-fuchsia-500/20 border border-fuchsia-400/35 px-2 py-0.5 text-[10px] font-bold uppercase text-fuchsia-200">
+                              <Film className="h-3 w-3" />
+                              Video Audio
+                            </span>
+                          )}
                           <span
                             className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${meta.badgeClass}`}
                           >
@@ -273,7 +356,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => onEditUploadedSong(song)}
-                          title="Adjust Level Difficulty"
+                          title={isYt ? 'Adjust BPM & Difficulty' : 'Adjust Level Difficulty'}
                           className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
                         >
                           <SlidersHorizontal className="h-4 w-4" />
@@ -288,7 +371,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
                       </div>
                     </div>
 
-                    {/* Mini Waveform Strip */}
+                    {/* Mini Waveform Strip for analyzed Audio/Video files */}
                     {song.analysis && (
                       <div className="mt-3 flex h-8 items-end gap-[2px] rounded-lg bg-slate-950/70 px-1.5 py-1">
                         {song.analysis.waveformBars
@@ -328,7 +411,11 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
 
                       <button
                         onClick={() => onPlaySong(song)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-violet-600 px-4 py-2 text-xs font-bold text-white shadow-md shadow-sky-500/20 transition hover:brightness-110 active:scale-95"
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white shadow-md transition hover:brightness-110 active:scale-95 ${
+                          isYt
+                            ? 'bg-gradient-to-r from-rose-500 to-fuchsia-600 shadow-rose-500/20'
+                            : 'bg-gradient-to-r from-sky-500 to-violet-600 shadow-sky-500/20'
+                        }`}
                       >
                         <Play className="h-3.5 w-3.5 fill-current" />
                         Play

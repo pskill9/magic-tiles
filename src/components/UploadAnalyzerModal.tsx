@@ -76,6 +76,9 @@ export const UploadAnalyzerModal: React.FC<UploadAnalyzerModalProps> = ({
   const [analysis, setAnalysis] = useState<AudioAnalysisSummary | null>(
     existingSong?.analysis ?? null
   )
+  const [mediaKind, setMediaKind] = useState<'audio' | 'video'>(
+    existingSong?.mediaKind ?? 'audio'
+  )
   const [title, setTitle] = useState<string>(
     existingSong?.title ?? (file ? cleanTitleFromFilename(file.name) : 'My Song')
   )
@@ -114,19 +117,23 @@ export const UploadAnalyzerModal: React.FC<UploadAnalyzerModalProps> = ({
         if (cancelled) return
         setRawArrayBuffer(raw)
 
-        const { audioBuffer: decoded, analysis: result } =
-          await analyzeAudioFile(file, (p) => {
-            if (!cancelled) setProgress(p)
-          })
+        const {
+          audioBuffer: decoded,
+          analysis: result,
+          mediaKind: kind,
+        } = await analyzeAudioFile(file, (p) => {
+          if (!cancelled) setProgress(p)
+        })
         if (cancelled) return
         setAudioBuffer(decoded)
         setAnalysis(result)
+        setMediaKind(kind)
       } catch (err) {
         if (cancelled) return
         setError(
           err instanceof Error
-            ? `Couldn't decode audio file: ${err.message}. Please try an MP3, WAV, OGG, or M4A file.`
-            : 'Failed to decode audio file.'
+            ? err.message
+            : 'Failed to extract audio from file. Please try an MP3, M4A, WAV, MP4, or MOV file.'
         )
       }
     }
@@ -173,21 +180,27 @@ export const UploadAnalyzerModal: React.FC<UploadAnalyzerModalProps> = ({
     const songItem: SongItem = {
       id: existingSong?.id ?? `byo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       title: title.trim() || 'Custom Track',
-      artist: existingSong?.artist ?? 'Your Upload (BYO)',
+      artist:
+        existingSong?.artist ??
+        (mediaKind === 'video' ? 'Extracted from Video' : 'Your Upload (BYO)'),
       genre: `Auto ${analysis.difficultyLabel}`,
       source: 'uploaded',
       bpm: analysis.bpm,
       duration: analysis.duration,
       difficulty: generatedChart.difficulty,
       accentColor: '#38bdf8',
-      gradient: 'from-cyan-500 via-violet-600 to-fuchsia-700',
-      description: `Beat-synced chart (${generatedChart.stats.totalNotes} tiles) dynamically generated from your audio.`,
+      gradient:
+        mediaKind === 'video'
+          ? 'from-fuchsia-500 via-purple-600 to-sky-600'
+          : 'from-cyan-500 via-violet-600 to-fuchsia-700',
+      description: `Beat-synced chart (${generatedChart.stats.totalNotes} tiles) dynamically generated from your ${mediaKind === 'video' ? 'video audio' : 'audio'}.`,
       audioBuffer,
       analysis,
       selectedDifficulty: choice,
       chart: generatedChart,
       fileName: existingSong?.fileName ?? file?.name,
       fileSize: existingSong?.fileSize ?? file?.size,
+      mediaKind,
       uploadedAt: existingSong?.uploadedAt ?? Date.now(),
     }
 

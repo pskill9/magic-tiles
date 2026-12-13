@@ -70,7 +70,7 @@ export interface SongItem {
   title: string
   artist: string
   genre: string
-  source: 'builtin' | 'uploaded'
+  source: 'builtin' | 'uploaded' | 'youtube'
   bpm: number
   duration: number
   difficulty: Difficulty
@@ -82,14 +82,19 @@ export interface SongItem {
   builtinNotes?: TileNote[]
   accompaniment?: AccompanimentNote[]
   baseScrollSpeed?: number
-  // For uploaded MP3 songs:
+  // For uploaded MP3 / Video songs:
   audioBuffer?: AudioBuffer
   analysis?: AudioAnalysisSummary
   selectedDifficulty?: ChartDifficultyChoice
   chart?: GeneratedChart
   fileName?: string
   fileSize?: number
+  mediaKind?: 'audio' | 'video'
   uploadedAt?: number
+  // For YouTube / YouTube Music songs:
+  youtubeVideoId?: string
+  youtubeBeatOffset?: number
+  thumbnailUrl?: string
 }
 
 export interface GameStats {
