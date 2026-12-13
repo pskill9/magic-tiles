@@ -41,7 +41,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   return (
     <>
       {/* Top Floating HUD */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 mx-auto max-w-[520px] px-3 pt-3">
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 mx-auto max-w-[600px] px-3 pt-3">
         <div
           className={`pointer-events-auto rounded-2xl border backdrop-blur-md px-3.5 py-2.5 shadow-xl ${glassClass}`}
         >

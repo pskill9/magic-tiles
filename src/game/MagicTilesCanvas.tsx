@@ -83,6 +83,28 @@ const LANE_KEYS: Record<string, 0 | 1 | 2 | 3> = {
 
 const LANE_LABELS = ['D', 'F', 'J', 'K']
 
+function getTapTileHeight(H: number): number {
+  return Math.max(118, Math.min(188, H * 0.215))
+}
+
+function getTileBounds(
+  tile: { time: number; duration: number },
+  effectiveTime: number,
+  hitY: number,
+  H: number,
+  pxPerSec: number
+): { topY: number; bottomY: number; tileH: number; isHold: boolean } {
+  const tapHeight = getTapTileHeight(H)
+  const isHold = tile.duration > 0.12
+  const tileH = isHold
+    ? Math.max(tapHeight * 1.25, tile.duration * pxPerSec + tapHeight * 0.55)
+    : tapHeight
+  const timeDiff = tile.time - effectiveTime
+  const bottomY = hitY - timeDiff * pxPerSec + tapHeight * 0.25
+  const topY = bottomY - tileH
+  return { topY, bottomY, tileH, isHold }
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -361,7 +383,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
   }, [spawnPopup])
 
   const handleLaneDown = useCallback(
-    (lane: 0 | 1 | 2 | 3) => {
+    (lane: 0 | 1 | 2 | 3, clickY?: number) => {
       const st = stateRef.current
       if (!st || st.ended || pausedRef.current) return
 
@@ -406,31 +428,62 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       }
 
       const effectiveTime = st.songTime - settingsRef.current.audioOffsetMs / 1000
+      const H = st.height
+      const hitY = H * 0.81
+      const progress = Math.max(0, Math.min(1, st.songTime / Math.max(1, st.duration)))
+      const speedMult = song.source === 'builtin' ? 1 + progress * 0.12 : 1.0
+      const pxPerSec = st.baseScrollSpeed * (H / 800) * speedMult
 
-      // Find the closest pending tile in this lane within hit window
+      // 1. Direct visual hit detection when clicking/tapping directly on a falling tile!
       let target: RuntimeTile | null = null
       let bestAbsDt = Infinity
-      for (const tile of st.tiles) {
-        if (tile.state !== 'pending' || tile.lane !== lane) continue
-        const dt = tile.time - effectiveTime // positive = early, negative = late
-        if (dt > 0.27) break // sorted by time, no need to scan further
-        if (dt >= -0.25 && dt <= 0.27) {
-          const absDt = Math.abs(dt)
-          if (absDt < bestAbsDt) {
-            bestAbsDt = absDt
+
+      if (clickY !== undefined) {
+        const verticalPad = 36 // generous forgiving hitbox around moving tile
+        for (const tile of st.tiles) {
+          if (tile.state !== 'pending' || tile.lane !== lane) continue
+          const { topY, bottomY } = getTileBounds(
+            tile,
+            effectiveTime,
+            hitY,
+            H,
+            pxPerSec
+          )
+          // Tiles are sorted ascending by time (lowest on screen first)
+          if (bottomY < -40) break
+          if (clickY >= topY - verticalPad && clickY <= bottomY + verticalPad) {
             target = tile
+            bestAbsDt = Math.abs(tile.time - effectiveTime)
+            break
+          }
+        }
+      }
+
+      // 2. Fallback / Keyboard hit detection around the judgment line
+      if (!target) {
+        for (const tile of st.tiles) {
+          if (tile.state !== 'pending' || tile.lane !== lane) continue
+          const dt = tile.time - effectiveTime // positive = early, negative = late
+          if (dt > 0.36) break // sorted by time, no need to scan further
+          if (dt >= -0.34 && dt <= 0.36) {
+            const absDt = Math.abs(dt)
+            if (absDt < bestAbsDt) {
+              bestAbsDt = absDt
+              target = tile
+            }
           }
         }
       }
 
       if (!target) {
-        // Check if we're tapping right after a chord or during a hold — don't punish tiny overlaps
+        // Check if we're tapping right after a hit or during an active hold in this lane
         const hasNearbyHit = st.tiles.some(
           (t) =>
             t.lane === lane &&
             (t.state === 'hit' || t.state === 'holding') &&
-            t.hitAtTime !== undefined &&
-            Math.abs(effectiveTime - t.hitAtTime) < 0.14
+            (t.state === 'holding' ||
+              (t.hitAtTime !== undefined &&
+                Math.abs(effectiveTime - t.hitAtTime) < 0.2))
         )
         if (!hasNearbyHit) {
           applyMistake(lane, 'Tapped an empty lane!', false)
@@ -442,19 +495,19 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       let judgment: JudgmentType
       let basePoints: number
       let color: string
-      if (bestAbsDt <= 0.095) {
+      if (bestAbsDt <= 0.115) {
         judgment = 'PERFECT'
         basePoints = 100
         color = '#38bdf8'
         st.perfect++
-      } else if (bestAbsDt <= 0.165) {
+      } else if (bestAbsDt <= 0.23) {
         judgment = 'GREAT'
         basePoints = 75
         color = '#34d399'
         st.great++
       } else {
         judgment = 'GOOD'
-        basePoints = 45
+        basePoints = 50
         color = '#fbbf24'
         st.good++
       }
@@ -491,7 +544,9 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
         soundEngine.playMp3TapFeedback(lane, judgment === 'PERFECT')
       }
 
-      spawnBurst(lane, color, judgment === 'PERFECT' ? 16 : 10)
+      const burstY =
+        clickY !== undefined ? Math.max(hitY - 220, Math.min(H - 40, clickY)) : hitY
+      spawnBurst(lane, color, judgment === 'PERFECT' ? 16 : 10, burstY)
       spawnPopup(
         judgment,
         color,
@@ -792,7 +847,15 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
               updateStars()
             }
           } else if (tile.state === 'pending') {
-            if (effectiveTime > tile.time + 0.26) {
+            const { topY } = getTileBounds(
+              tile,
+              effectiveTime,
+              hitY,
+              H,
+              pxPerSec
+            )
+            // Only count as missed once tile has scrolled cleanly past the bottom hit area
+            if (effectiveTime > tile.time + 0.36 && topY > H - 24) {
               tile.state = 'missed'
               applyMistake(tile.lane, 'Missed a tile!', true)
               if (st.ended) break
@@ -1005,14 +1068,19 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
 
       // 5. Render Chord Connector Lines first (behind tiles)
       const effectiveTime = st.songTime - settingsRef.current.audioOffsetMs / 1000
-      const tapHeight = Math.max(82, Math.min(132, H * 0.155))
+      const tapHeight = getTapTileHeight(H)
 
       const visibleChordMap = new Map<number, RuntimeTile[]>()
       for (const tile of st.tiles) {
         if (!tile.chordGroupId || tile.state === 'hit') continue
-        const timeDiff = tile.time - effectiveTime
-        const bottomY = hitY - timeDiff * pxPerSec
-        if (bottomY < -200 || bottomY - tapHeight > H + 120) continue
+        const { topY, bottomY } = getTileBounds(
+          tile,
+          effectiveTime,
+          hitY,
+          H,
+          pxPerSec
+        )
+        if (bottomY < -200 || topY > H + 120) continue
         const arr = visibleChordMap.get(tile.chordGroupId) ?? []
         arr.push(tile)
         visibleChordMap.set(tile.chordGroupId, arr)
@@ -1021,7 +1089,14 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       visibleChordMap.forEach((group) => {
         if (group.length < 2) return
         const [a, b] = group
-        const y = hitY - (a.time - effectiveTime) * pxPerSec - tapHeight * 0.45
+        const { topY, bottomY } = getTileBounds(
+          a,
+          effectiveTime,
+          hitY,
+          H,
+          pxPerSec
+        )
+        const y = (topY + bottomY) / 2
         const x1 = a.lane * laneW + laneW / 2
         const x2 = b.lane * laneW + laneW / 2
         ctx.save()
@@ -1037,7 +1112,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       })
 
       // 6. Render Tiles!
-      const tilePad = Math.max(4, laneW * 0.055)
+      const tilePad = Math.max(2.5, laneW * 0.028)
       const tileW = laneW - tilePad * 2
 
       // If MP3 hasn't started yet, render a dedicated glowing START tile right on the hit line
@@ -1071,30 +1146,35 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
       for (let idx = 0; idx < st.tiles.length; idx++) {
         const tile = st.tiles[idx]
         if (tile.state === 'hit' && tile.duration === 0) {
-          // Quick fade-out burst on hit tap tile
-          const sinceHit = effectiveTime - (tile.hitAtTime ?? tile.time)
-          if (sinceHit > 0.14) continue
-          const fade = Math.max(0, 1 - sinceHit / 0.14)
+          // Quick fade-out burst right where the tile was hit
+          const hitTime = tile.hitAtTime ?? tile.time
+          const sinceHit = effectiveTime - hitTime
+          if (sinceHit > 0.16) continue
+          const fade = Math.max(0, 1 - sinceHit / 0.16)
           const tx = tile.lane * laneW + tilePad
-          const ty = hitY - tapHeight * 0.75
+          const { topY: hitTopY, tileH: hitTileH } = getTileBounds(
+            tile,
+            hitTime,
+            hitY,
+            H,
+            pxPerSec
+          )
           ctx.save()
           ctx.globalAlpha = fade * 0.65
           ctx.fillStyle = theme.accentPrimary
-          drawRoundedRect(ctx, tx - 3, ty - 3, tileW + 6, tapHeight + 6, 14)
+          drawRoundedRect(ctx, tx - 3, hitTopY - 3, tileW + 6, hitTileH + 6, 14)
           ctx.fill()
           ctx.restore()
           continue
         }
 
-        const timeDiff = tile.time - effectiveTime
-        const isHold = tile.duration > 0.12
-        const tileH = isHold
-          ? Math.max(tapHeight * 1.15, tile.duration * pxPerSec + tapHeight * 0.45)
-          : tapHeight
-
-        // Bottom edge of tile hits hitY at tile.time!
-        const bottomY = hitY - timeDiff * pxPerSec + tapHeight * 0.15
-        const topY = bottomY - tileH
+        const { topY, bottomY, tileH, isHold } = getTileBounds(
+          tile,
+          effectiveTime,
+          hitY,
+          H,
+          pxPerSec
+        )
 
         // Cull offscreen tiles
         if (bottomY < -40 || topY > H + 60) continue
@@ -1334,19 +1414,28 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
   ])
 
   // Pointer (Multi-Touch + Mouse) Handlers
-  const getLaneFromClientX = (clientX: number): 0 | 1 | 2 | 3 => {
+  const getPointerPosition = (
+    clientX: number,
+    clientY: number
+  ): { lane: 0 | 1 | 2 | 3; y: number } => {
     const rect = canvasRef.current?.getBoundingClientRect()
-    if (!rect || rect.width <= 0) return 0
-    const rel = (clientX - rect.left) / rect.width
-    return Math.max(0, Math.min(3, Math.floor(rel * 4))) as 0 | 1 | 2 | 3
+    if (!rect || rect.width <= 0) return { lane: 0, y: 0 }
+    const relX = (clientX - rect.left) / rect.width
+    const lane = Math.max(0, Math.min(3, Math.floor(relX * 4))) as 0 | 1 | 2 | 3
+    const y = clientY - rect.top
+    return { lane, y }
   }
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault()
-    e.currentTarget.setPointerCapture(e.pointerId)
-    const lane = getLaneFromClientX(e.clientX)
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // Ignore capture errors on synthetic/edge pointer events
+    }
+    const { lane, y } = getPointerPosition(e.clientX, e.clientY)
     stateRef.current?.activePointers.set(e.pointerId, lane)
-    handleLaneDown(lane)
+    handleLaneDown(lane, y)
   }
 
   const onPointerUpOrCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1367,7 +1456,7 @@ export const MagicTilesCanvas: React.FC<MagicTilesCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative h-full w-full max-w-[520px] mx-auto overflow-hidden shadow-[0_0_80px_rgba(56,189,248,0.16)] border-x border-white/10"
+      className="relative h-full w-full max-w-[600px] mx-auto overflow-hidden shadow-[0_0_80px_rgba(56,189,248,0.16)] border-x border-white/10"
     >
       <canvas
         ref={canvasRef}
